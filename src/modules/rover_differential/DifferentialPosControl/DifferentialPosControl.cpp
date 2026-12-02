@@ -61,6 +61,7 @@ void DifferentialPosControl::updatePosControl()
 	_dt = math::constrain(_timestamp - timestamp_prev, 1_ms, 5000_ms) * 1e-6f;
 
 	updateSubscriptions();
+	updateDriftAngle();
 
 	if (_vehicle_control_mode.flag_control_position_enabled && _vehicle_control_mode.flag_armed && runSanityChecks()) {
 		if (_vehicle_control_mode.flag_control_offboard_enabled) {
@@ -100,8 +101,64 @@ void DifferentialPosControl::updateSubscriptions()
 		const Vector3f velocity_in_local_frame(vehicle_local_position.vx, vehicle_local_position.vy, vehicle_local_position.vz);
 		const Vector3f velocity_in_body_frame = _vehicle_attitude_quaternion.rotateVectorInverse(velocity_in_local_frame);
 		_vehicle_speed_body_x = fabsf(velocity_in_body_frame(0)) > _param_ro_speed_th.get() ? velocity_in_body_frame(0) : 0.f;
+		_velocity_body_xy = Vector2f(velocity_in_body_frame(0), velocity_in_body_frame(1));
+		_velocity_xy_valid = vehicle_local_position.v_xy_valid && !vehicle_local_position.dead_reckoning;
 	}
 
+	if (_vehicle_angular_velocity_sub.updated()) {
+		vehicle_angular_velocity_s vehicle_angular_velocity{};
+		_vehicle_angular_velocity_sub.copy(&vehicle_angular_velocity);
+		_yaw_rate = vehicle_angular_velocity.xyz[2];
+	}
+
+}
+
+void DifferentialPosControl::updateDriftAngle()
+{
+	// Forward speed (m/s) to start or stop measuring drift. The gap avoids toggling near the threshold.
+	static constexpr float kDriftSpeedOn = 0.5f;
+	static constexpr float kDriftSpeedOff = 0.3f;
+	// While turning faster than this, ground velocity lags the bow and the GPS antenna lever arm adds
+	// sideways velocity, so the measured angle is not drift. Hold the last estimate instead.
+	static constexpr float kDriftMaxYawRate = 20.f * M_DEG_TO_RAD_F;
+
+	const float speed_forward = _velocity_body_xy(0);
+
+	if (!_velocity_xy_valid || !_velocity_body_xy.isAllFinite() || speed_forward < kDriftSpeedOff) {
+		_drift_measuring = false;
+
+	} else if (!_drift_measuring && speed_forward > kDriftSpeedOn) {
+		_drift_measuring = true;
+	}
+
+	const float max_drift_angle = _param_rd_drift_max.get() * M_DEG_TO_RAD_F;
+
+	if (_drift_measuring) {
+		if (fabsf(_yaw_rate) < kDriftMaxYawRate) {
+			// Angle from bow to ground velocity. Body y is to the right, so positive = boat moves right of its bow.
+			const float drift_angle = math::constrain(atan2f(_velocity_body_xy(1), speed_forward), -max_drift_angle,
+							  max_drift_angle);
+			_drift_angle_filter.setParameters(_dt, _param_rd_drift_tau.get());
+			_drift_angle_filter.update(drift_angle);
+		}
+
+	} else {
+		// No reliable measurement (slow, reversing or no GPS velocity): fade compensation out smoothly
+		_drift_angle_filter.setParameters(_dt, _param_rd_drift_tau.get());
+		_drift_angle_filter.update(0.f);
+	}
+}
+
+float DifferentialPosControl::compensateDrift(const float course_setpoint)
+{
+	if (!_param_rd_drift_en.get() || !PX4_ISFINITE(course_setpoint)) {
+		return course_setpoint;
+	}
+
+	// Ground course = bow + drift, so to travel along course_setpoint the bow must point at course_setpoint - drift
+	const float max_drift_angle = _param_rd_drift_max.get() * M_DEG_TO_RAD_F;
+	const float drift_angle = math::constrain(_drift_angle_filter.getState(), -max_drift_angle, max_drift_angle);
+	return matrix::wrap_pi(course_setpoint - drift_angle);
 }
 
 void DifferentialPosControl::generatePositionSetpoint()
@@ -250,7 +307,7 @@ void DifferentialPosControl::autoPositionMode()
 		differential_velocity_setpoint_s differential_velocity_setpoint{};
 		differential_velocity_setpoint.timestamp = _timestamp;
 		differential_velocity_setpoint.speed = speed_body_x_setpoint;
-		differential_velocity_setpoint.bearing = bearing_setpoint;
+		differential_velocity_setpoint.bearing = compensateDrift(bearing_setpoint);
 		_differential_velocity_setpoint_pub.publish(differential_velocity_setpoint);
 	}
 
@@ -304,7 +361,7 @@ void DifferentialPosControl::goToPositionMode()
 		differential_velocity_setpoint_s differential_velocity_setpoint{};
 		differential_velocity_setpoint.timestamp = _timestamp;
 		differential_velocity_setpoint.speed = speed_body_x_setpoint;
-		differential_velocity_setpoint.bearing = bearing_setpoint;
+		differential_velocity_setpoint.bearing = compensateDrift(bearing_setpoint);
 		_differential_velocity_setpoint_pub.publish(differential_velocity_setpoint);
 
 	} else {

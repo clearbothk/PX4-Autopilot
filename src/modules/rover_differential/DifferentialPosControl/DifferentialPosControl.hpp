@@ -42,6 +42,7 @@
 #include <matrix/matrix/math.hpp>
 #include <lib/pure_pursuit/PurePursuit.hpp>
 #include <lib/geo/geo.h>
+#include <lib/mathlib/math/filter/AlphaFilter.hpp>
 #include <math.h>
 
 // uORB includes
@@ -59,6 +60,7 @@
 #include <uORB/topics/position_setpoint.h>
 #include <uORB/topics/position_setpoint_triplet.h>
 #include <uORB/topics/vehicle_local_position.h>
+#include <uORB/topics/vehicle_angular_velocity.h>
 
 using namespace matrix;
 
@@ -144,6 +146,18 @@ private:
 	 */
 	bool runSanityChecks();
 
+	/**
+	 * @brief Update the filtered drift angle (angle from bow to ground velocity, positive = moving to the right of the bow).
+	 */
+	void updateDriftAngle();
+
+	/**
+	 * @brief Turn a desired course over ground into a bow bearing by subtracting the drift angle.
+	 * @param course_setpoint Desired direction of travel over ground [rad].
+	 * @return Bearing setpoint for the bow [rad].
+	 */
+	float compensateDrift(float course_setpoint);
+
 	// uORB subscriptions
 	uORB::Subscription _vehicle_control_mode_sub{ORB_ID(vehicle_control_mode)};
 	uORB::Subscription _manual_control_setpoint_sub{ORB_ID(manual_control_setpoint)};
@@ -154,6 +168,7 @@ private:
 	uORB::Subscription _position_setpoint_triplet_sub{ORB_ID(position_setpoint_triplet)};
 	uORB::Subscription _differential_velocity_setpoint_sub{ORB_ID(differential_velocity_setpoint)};
 	uORB::Subscription _rover_position_setpoint_sub{ORB_ID(rover_position_setpoint)};
+	uORB::Subscription _vehicle_angular_velocity_sub{ORB_ID(vehicle_angular_velocity)};
 	vehicle_control_mode_s _vehicle_control_mode{};
 	offboard_control_mode_s _offboard_control_mode{};
 	rover_position_setpoint_s _rover_position_setpoint{};
@@ -179,6 +194,13 @@ private:
 	bool _course_control{false}; // Indicates if the rover is doing course control in manual position mode.
 	bool _prev_param_check_passed{true};
 
+	// Drift compensation variables
+	Vector2f _velocity_body_xy{}; // [m/s] Ground velocity in body frame (x forward, y right)
+	bool _velocity_xy_valid{false}; // True if EKF horizontal velocity is valid and GPS-aided (not dead reckoning)
+	float _yaw_rate{0.f}; // [rad/s]
+	bool _drift_measuring{false}; // True while conditions allow measuring the drift angle
+	AlphaFilter<float> _drift_angle_filter{}; // [rad] Filtered drift angle
+
 	// Waypoint variables
 	Vector2f _curr_wp_ned{};
 	Vector2f _prev_wp_ned{};
@@ -203,6 +225,9 @@ private:
 		(ParamFloat<px4::params::PP_LOOKAHD_MAX>)   _param_pp_lookahd_max,
 		(ParamFloat<px4::params::PP_LOOKAHD_MIN>)   _param_pp_lookahd_min,
 		(ParamFloat<px4::params::RO_YAW_RATE_LIM>)  _param_ro_yaw_rate_limit,
-		(ParamFloat<px4::params::NAV_ACC_RAD>)      _param_nav_acc_rad
+		(ParamFloat<px4::params::NAV_ACC_RAD>)      _param_nav_acc_rad,
+		(ParamBool<px4::params::RD_DRIFT_EN>)       _param_rd_drift_en,
+		(ParamFloat<px4::params::RD_DRIFT_MAX>)     _param_rd_drift_max,
+		(ParamFloat<px4::params::RD_DRIFT_TAU>)     _param_rd_drift_tau
 	)
 };

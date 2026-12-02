@@ -78,3 +78,43 @@ parameters:
         increment: 0.01
         decimal: 2
         default: -1
+
+      RD_DRIFT_EN:
+        description:
+          short: Enable drift compensation in waypoint driving
+          long: |
+            When enabled, the drift angle (angle between the direction the rover moves over ground
+            and the direction its bow points, e.g. from water current or waves) is measured from the
+            GPS velocity and subtracted from the pure pursuit bearing. The bow is then turned into the
+            drift so that the actual track points at the waypoint. Applies to auto (mission) and
+            offboard position driving. Only active while moving forward faster than 0.5 m/s with
+            valid, GPS-aided velocity.
+        type: boolean
+        default: true
+
+      RD_DRIFT_MAX:
+        description:
+          short: Maximum drift compensation angle
+          long: |
+            Limit on how far the bow may be turned away from the target bearing to compensate drift.
+        type: float
+        unit: deg
+        min: 0
+        max: 90
+        increment: 1
+        decimal: 0
+        default: 30
+
+      RD_DRIFT_TAU:
+        description:
+          short: Drift angle filter time constant
+          long: |
+            Time constant of the low-pass filter on the measured drift angle.
+            Higher -> smoother, ignores short wave pushes, reacts slower to a change in current.
+        type: float
+        unit: s
+        min: 0.1
+        max: 20
+        increment: 0.1
+        decimal: 1
+        default: 2
